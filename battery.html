@@ -412,7 +412,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
       </div>
       <label class="switch">Alarm sound<input id="sound" type="checkbox" checked></label>
       <button id="btnTest">Test alarm</button>
-      <p class="note">The forecast uses your average use over the last 30 minutes, so a furnace or microwave cycling on and off doesn't throw it off. Alerts only work while this page is open.</p>
+      <p class="note">The forecast uses your average use over the last 30 minutes, so a furnace or microwave cycling on and off doesn't throw it off. Alarms only sound while night watch is on. A phone can't hear the battery with the app closed, so it can't warn you then.</p>
     </div>
 
     <div class="panel stack">
@@ -951,12 +951,14 @@ function showAlarm(f, cls) {
 }
 function stopAlarm() { clearInterval(alarmLoop); alarmLoop = null; $('alarm').hidden = true; }
 // Ring once when things get worse. Serious and critical keep ringing until acknowledged.
+// Sound only during night watch. With the app simply open, the forecast card shows the status
+// quietly; starting night watch checks the current level right away.
 function checkAlarm(f) {
   if (f.level < alertedLevel) alertedLevel = f.level;
-  if (f.level <= alertedLevel || Date.now() < snoozeUntil) return;
+  if (!watching || f.level <= alertedLevel || Date.now() < snoozeUntil) return;
   alertedLevel = f.level;
   log('Alert: ' + f.kind + ', ' + f.head);
-  if (f.level >= 2 && (watching || f.level === 3)) showAlarm(f, f.cls);
+  if (f.level >= 2) showAlarm(f, f.cls);
   else { beep(false); toast(f.head); }
 }
 

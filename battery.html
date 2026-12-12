@@ -219,6 +219,13 @@ button.danger { background: var(--critical); color: #fff; box-shadow: none; font
 .count { font-size: 3rem; font-weight: 300; text-align: center; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .meas-live { text-align: center; color: var(--muted); font-size: .9rem; }
 
+/* furnace helper */
+.rule { margin: -4px 0 0; }
+.rule select { width: auto; display: inline-block; min-height: 34px; padding: 4px 8px; margin: 2px 0; font-size: .85rem; }
+.alog { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: .88rem; }
+.alog li { display: grid; grid-template-columns: 70px 1fr; gap: 8px; }
+.alog .t { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+
 /* weather plan */
 .wx-status { font-size: .78rem; font-weight: 650; padding: 4px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; background: var(--soft); }
 .wx-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
@@ -354,6 +361,19 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
       <p class="note">Works out what the RV is using from the solar coming in and the battery's flow, then spots devices turning on and off by their size. Shore power, a generator or the alternator also feed in power the app can't see, so numbers are only accurate on solar and battery.</p>
     </section>
 
+    <section class="panel stack" id="autoPanel">
+      <div class="head" style="margin:0"><h2>Furnace helper</h2><span id="autoStatus" class="wx-status">Off</span></div>
+      <p class="note" id="autoThermo">Thermostat not read yet.</p>
+      <label class="switch">Battery saver<input id="aSaver" type="checkbox"></label>
+      <p class="note rule">Lower the heat <select id="aDrop" aria-label="Degrees to lower"><option value="2">2°F</option><option value="3">3°F</option><option value="4">4°F</option><option value="5">5°F</option><option value="6">6°F</option></select> when the battery won't last until morning, but never below <select id="aFloor" aria-label="Lowest heat setting"><option value="45">45°F</option><option value="50">50°F</option><option value="55">55°F</option><option value="60">60°F</option><option value="65">65°F</option></select>.</p>
+      <label class="switch">Freeze protection<input id="aFreeze" type="checkbox"></label>
+      <p class="note rule">Raise the heat <select id="aRaise" aria-label="Degrees to raise"><option value="2">2°F</option><option value="3">3°F</option><option value="4">4°F</option><option value="5">5°F</option><option value="6">6°F</option></select> when the battery cells get down to <select id="aAt" aria-label="Cell temperature"><option value="34">34°F</option><option value="36">36°F</option><option value="38">38°F</option><option value="40">40°F</option><option value="42">42°F</option><option value="45">45°F</option></select>, up to <select id="aMax" aria-label="Highest heat setting"><option value="60">60°F</option><option value="65">65°F</option><option value="68">68°F</option><option value="70">70°F</option><option value="72">72°F</option><option value="75">75°F</option></select>.</p>
+      <div id="autoMsg" class="flag warning" hidden></div>
+      <button id="btnThermo" hidden>Connect thermostat</button>
+      <ul class="alog" id="autoLog"></ul>
+      <p class="note">Works while this page is open, so keep night watch on overnight. It only changes the thermostat when it's in Heat mode, waits 5 minutes before acting, puts the heat back afterward, and steps back if you change the thermostat yourself. Freeze protection wins over the saver, and only helps if furnace heat reaches the battery.</p>
+    </section>
+
     <section class="panel stack" id="wxPanel">
       <div class="head" style="margin:0"><h2>Weather plan</h2><span id="wxStatus" class="wx-status" hidden></span></div>
       <div id="wxSetup" class="stack">
@@ -476,6 +496,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
 <div id="toast" class="toast" role="status" hidden></div>
 
 <script src="victron.js"></script>
+<script src="easytouch.js"></script>
 <script id="protocol">
 'use strict';
 // ---------- Protocol ----------
@@ -1462,6 +1483,122 @@ function startMeasure() {
   measuring.timer = timer;
 }
 
+// ---------- Furnace helper ----------
+// Battery saver lowers the heat when the forecast says the battery won't last until the wake-up time.
+// Freeze protection raises it when the cells near freezing (it wins over the saver). Both restore the
+// original setting when the condition clears, and step back if the thermostat was changed by hand.
+const AUTO_DEFAULTS = { saver: false, saverDrop: 3, saverFloor: 55, freeze: false, freezeRaise: 3, freezeAt: 38, freezeMax: 70 };
+let auto = { ...AUTO_DEFAULTS, ...jget('wc_auto', {}) };
+let autoState = jget('wc_auto_state', { kind: null }), autoLog = jget('wc_auto_log', []);
+let autoSince = {}, autoBusy = false, autoNote = '', thermo = null, lastThermo = jget('et_last', null);
+const saveAuto = () => { store('wc_auto', JSON.stringify(auto)); store('wc_auto_state', JSON.stringify(autoState)); store('wc_auto_log', JSON.stringify(autoLog.slice(-20))); };
+const thermoClient = () => thermo || (thermo = dev instanceof Demo ? new EasyTouch.DemoThermostat() : new EasyTouch.Thermostat(log));
+const toF = c => c * 9 / 5 + 32;
+function cellF(s) {
+  const t = s && s.temps || [];
+  const cells = t.length > 2 ? t.slice(2) : t;
+  return cells.length ? toF(Math.min(...cells)) : null;
+}
+function autoWant(s, f) {
+  const c = cellF(s);
+  const freezing = auto.freeze && c != null && (autoState.kind === 'freeze' ? c < auto.freezeAt + 4 : c <= auto.freezeAt);
+  const short = auto.saver && f && f.level >= 1 && s.dischargeOn !== false;
+  return freezing ? 'freeze' : short ? 'saver' : null;
+}
+function addAutoLog(text) { autoLog.push({ t: Date.now(), text }); log('Furnace helper: ' + text); }
+const holdFor = want => dev instanceof Demo ? 4000 : (want ? 5 : 10) * MIN;
+async function autoCheck(s, f) {
+  if (autoBusy || !s || s.cached || !window.EasyTouch) return;
+  const want = autoWant(s, f), now = Date.now();
+  if (want === autoState.kind) { autoSince = {}; return; }
+  const key = want || 'clear';
+  for (const k of Object.keys(autoSince)) if (k !== key) delete autoSince[k];
+  autoSince[key] = autoSince[key] || now;
+  if (now - autoSince[key] < holdFor(want)) return;
+  if (!(dev instanceof Demo) && !EasyTouch.Thermostat.setUp()) return;
+  autoBusy = true;
+  try {
+    const t = thermoClient();
+    const cur = await t.status(); lastThermo = cur;
+    if (cur.mode !== 4) {
+      autoNote = 'The thermostat isn\'t in Heat mode, so the helper is leaving it alone.';
+      if (!want) autoState = { kind: null };
+      return;
+    }
+    if (autoState.kind && cur.heat !== autoState.set) {
+      addAutoLog(`You changed the heat to ${cur.heat}°F, so the helper stepped back.`);
+      autoState = { kind: null };
+      return;
+    }
+    const orig = autoState.kind ? autoState.orig : cur.heat;
+    const target = want === 'freeze' ? Math.min(auto.freezeMax, Math.max(cur.heat, orig + auto.freezeRaise))
+      : want === 'saver' ? Math.min(orig, Math.max(auto.saverFloor, orig - auto.saverDrop)) : orig;
+    if (target !== cur.heat) {
+      const why = want === 'freeze' ? `battery cells at ${Math.round(cellF(s))}°F`
+        : want === 'saver' ? `battery won't last until ${clock(f.wake)}`
+        : !auto[autoState.kind] ? (autoState.kind === 'freeze' ? 'freeze protection turned off' : 'battery saver turned off')
+        : autoState.kind === 'freeze' ? 'battery warmed up' : 'battery is on track again';
+      const after = await t.setHeat(target); lastThermo = after;
+      addAutoLog(`${after.heat > cur.heat ? 'Raised' : 'Lowered'} heat ${cur.heat}→${after.heat}°F: ${why}.`);
+      if (after.heat !== target) addAutoLog(`The thermostat kept ${after.heat}°F instead of ${target}°F.`);
+      autoState = want ? { kind: want, orig, set: after.heat, at: now } : { kind: null };
+    } else {
+      autoState = want ? { kind: want, orig, set: target, at: now } : { kind: null };
+    }
+    autoSince = {}; autoNote = '';
+  } catch (e) {
+    autoNote = e.message === 'needs-tap' ? 'needs-tap' : 'Couldn\'t reach the thermostat: ' + e.message;
+    log('Furnace helper: ' + e.message);
+    autoSince[key] = now - holdFor(want) + MIN; // try again in a minute
+  } finally { autoBusy = false; saveAuto(); renderAuto(); }
+}
+function renderAuto() {
+  if (!window.EasyTouch) return;
+  const ready = dev instanceof Demo || EasyTouch.Thermostat.setUp();
+  const on = auto.saver || auto.freeze;
+  const pill = $('autoStatus');
+  pill.textContent = autoState.kind === 'freeze' ? 'Warming battery' : autoState.kind === 'saver' ? 'Saving power' : on ? 'Watching' : 'Off';
+  pill.className = 'wx-status' + (autoState.kind === 'freeze' ? ' serious' : autoState.kind === 'saver' ? ' warning' : '');
+  const modes = { 0: 'off', 1: 'fan', 2: 'cool', 4: 'heat', 6: 'dry', 11: 'auto' };
+  $('autoThermo').textContent = !ready ? '' : lastThermo ? `Thermostat: ${modes[lastThermo.mode] || 'mode ' + lastThermo.mode}, set to ${lastThermo.heat}°F, ${lastThermo.inside}°F inside${lastThermo.at ? ' (read ' + clock(lastThermo.at) + ')' : ''}.` : 'Thermostat not read yet.';
+  // what happens next
+  const want = st && !st.cached ? autoWant(st, lastFc) : autoState.kind;
+  const pendKey = Object.keys(autoSince)[0];
+  let msg = '';
+  if (!ready) msg = 'Set up the thermostat first: open the Thermostat page once and connect, then come back.';
+  else if (autoNote === 'needs-tap') msg = 'This browser needs a tap to reach the thermostat. Tap Connect thermostat below.';
+  else if (autoNote) msg = autoNote;
+  else if (on && pendKey && want !== autoState.kind) {
+    const left = Math.max(1, Math.ceil((autoSince[pendKey] + holdFor(want) - Date.now()) / MIN));
+    msg = want === 'freeze' ? `Battery cells are cold. Raising the heat in about ${left} min if they stay that way.`
+      : want === 'saver' ? `The battery won't last the night. Lowering the heat in about ${left} min if that holds.`
+      : `Putting the heat back in about ${left} min if things stay this way.`;
+  }
+  $('autoMsg').textContent = msg; $('autoMsg').hidden = !msg;
+  $('btnThermo').hidden = autoNote !== 'needs-tap';
+  for (const id of ['aSaver', 'aFreeze', 'aDrop', 'aFloor', 'aRaise', 'aAt', 'aMax']) $(id).disabled = !ready;
+  $('autoLog').innerHTML = autoLog.slice(-5).reverse().map(e => `<li><span class="t">${clock(e.t)}</span><span>${esc(e.text)}</span></li>`).join('');
+}
+function wireAuto() {
+  const map = { aSaver: 'saver', aFreeze: 'freeze', aDrop: 'saverDrop', aFloor: 'saverFloor', aRaise: 'freezeRaise', aAt: 'freezeAt', aMax: 'freezeMax' };
+  for (const [id, k] of Object.entries(map)) {
+    const el = $(id);
+    if (el.type === 'checkbox') el.checked = !!auto[k]; else el.value = String(auto[k]);
+    el.onchange = () => {
+      auto[k] = el.type === 'checkbox' ? el.checked : +el.value;
+      // Turning a rule off while it's active puts the heat back right away.
+      if (el.type === 'checkbox' && !el.checked && autoState.kind === (k === 'saver' ? 'saver' : 'freeze')) autoSince = { clear: 1 };
+      saveAuto(); renderAuto();
+      if (st && !st.cached) autoCheck(st, lastFc);
+    };
+  }
+  $('btnThermo').onclick = async () => {
+    try { await thermoClient().pick(); autoNote = ''; autoSince = {}; renderAuto(); if (st) autoCheck(st, lastFc); }
+    catch (e) { if (!/cancel/i.test(e.message)) toast('Couldn\'t connect to the thermostat. ' + e.message); }
+  };
+  renderAuto();
+}
+
 // ---------- Render ----------
 let dev = null, st = null, pollTimer = null, linked = false, lastFc = null;
 
@@ -1540,6 +1677,7 @@ function render() {
   drawChart(f);
   renderWeather();
   renderUse();
+  renderAuto();
 
   $('devName').textContent = s.name || '--';
   $('fw').textContent = s.info?.firmware || '--';
@@ -1557,6 +1695,7 @@ function got(s) {
   st = s; st.at = Date.now();
   trackUse(s);
   addHist(s); render(); saveLast();
+  autoCheck(st, lastFc).then(renderAuto);
 }
 
 let lostSince = 0;
@@ -1601,6 +1740,7 @@ function showDash() {}
 async function connect(demo, showAll, auto) {
   unlockAudio();
   dev = demo ? new Demo() : new Battery();
+  thermo = null;
   if (demo) hist = dev.seed.slice(); else loadHist();
   const btn = demo ? $('btnDemo') : showAll ? $('btnAll') : $('btnLink');
   btn.disabled = true; btn.classList.add('busy');
@@ -1659,6 +1799,7 @@ function showLast() {
   $('btnLocate').onclick = locate;
   $('btnSettings').onclick = readSettings;
   $('btnMeasure').onclick = () => openMeasure(null);
+  wireAuto();
   $('mCancel').onclick = closeMeasure;
   $('mAbort').onclick = () => { if (measuring?.timer) clearInterval(measuring.timer); closeMeasure(); };
   $('mStart').onclick = startMeasure;

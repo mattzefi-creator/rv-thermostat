@@ -104,6 +104,7 @@ select, input[type=time] { font: inherit; color: var(--ink); background: var(--s
 .watts small { font-size: 1rem; color: var(--muted); font-weight: 500; margin-left: 3px; }
 .sub { display: flex; gap: 14px; font-size: .9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sub b { color: var(--ink); font-weight: 600; }
+.eta { margin-top: 6px; font-size: .92rem; color: var(--good-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .split { display: grid; gap: 3px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: .88rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .split span { display: flex; align-items: center; gap: 6px; }
 .split b { color: var(--ink); font-weight: 600; margin-left: auto; }
@@ -291,6 +292,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
         <div id="flow" class="flow"><i></i><span id="flowText">--</span></div>
         <div class="watts"><span id="watts">--</span><small>W</small></div>
         <div class="sub"><span><b id="volt">--</b> V</span><span><b id="amps">--</b> A</span></div>
+        <div class="eta" id="eta" hidden></div>
         <div class="split" id="split" hidden>
           <span><i class="sun"></i>Solar <b id="splitSolar">--</b></span>
           <span><i class="use"></i>RV using <b id="splitUse">--</b></span>
@@ -812,6 +814,20 @@ function addHist(s) {
   }
   trimHist(); saveHist();
 }
+// Charge rate for the time-to-full estimate: the last 10 minutes when it has been charging the whole
+// time (smooths passing clouds), otherwise the current reading. null when not charging.
+function chargeRate(s) {
+  if (!s || s.current <= IDLE_A) return null;
+  const a10 = avgAmps(10);
+  return a10 > IDLE_A ? a10 : s.current;
+}
+// Hours to full. LiFePO4 charging slows over the last few percent, so the last 5% counts at half rate.
+function hoursToFull(s, amps) {
+  if (!amps || amps <= 0 || !s.designAh) return null;
+  if (s.soc >= 99) return 0;
+  const need = Math.max(0, s.designAh - s.remainAh), tail = Math.min(need, s.designAh * 0.05);
+  return (need - tail) / amps + tail / (amps / 2);
+}
 // Time-weighted average current over the last `mins` minutes (negative = draining).
 function avgAmps(mins = 30) {
   const from = Date.now() - mins * MIN;
@@ -876,6 +892,13 @@ function forecast(s) {
     return { ...out, level: 0, cls: 'idle', icon: ICONS.idle, kind: 'Output off',
       head: 'You turned power output off',
       body: `Switched off at ${clock(+load('wc_userOff'))}. Tap Power output above to turn it back on.` };
+  const rate = chargeRate(s);
+  if (rate != null && s.dischargeOn !== false) {
+    const h = hoursToFull(s, rate);
+    if (h === 0) return { ...out, kind: 'Charging', head: 'Full', body: 'The battery is full or very close to it.' };
+    return { ...out, kind: 'Charging', head: `Full in ${dur(h)}`,
+      body: `About <b>${when(now + h * HOUR)}</b> at ${w(rate)} W. The time changes as the sun or charger changes.` };
+  }
   if (s.dischargeOn === false)
     return { ...out, level: 3, cls: 'critical', icon: ICONS.stop, kind: 'Power is off',
       head: 'The battery has shut off power to the RV',
@@ -1496,6 +1519,9 @@ function render() {
   $('volt').textContent = s.voltage.toFixed(2);
   $('amps').textContent = (charging ? '+' : draining ? '−' : '') + Math.abs(s.current).toFixed(1);
   renderSplit();
+  const hf = hoursToFull(s, chargeRate(s));
+  $('eta').hidden = hf == null;
+  if (hf != null) $('eta').textContent = hf === 0 ? 'Full' : `Full in ${dur(hf)} · about ${clock(Date.now() + hf * HOUR)}`;
 
   // forecast
   const f = forecast(s); lastFc = f;

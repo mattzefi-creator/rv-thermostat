@@ -105,6 +105,7 @@ select, input[type=time] { font: inherit; color: var(--ink); background: var(--s
 .sub { display: flex; gap: 14px; font-size: .9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sub b { color: var(--ink); font-weight: 600; }
 .eta { margin-top: 6px; font-size: .92rem; color: var(--good-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.eta.drain { color: var(--series); }
 .split { display: grid; gap: 3px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: .88rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .split span { display: flex; align-items: center; gap: 6px; }
 .split b { color: var(--ink); font-weight: 600; margin-left: auto; }
@@ -306,21 +307,6 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
       <button id="swOutput" class="sw unknown" aria-pressed="false"><span>Power output<small>Everything in the RV that runs on 12V</small></span><b>--</b></button>
     </div>
 
-    <section id="fc" class="fc idle" aria-live="polite">
-      <div class="fc-top">
-        <div class="badge" id="fcIcon"></div>
-        <div>
-          <div class="fc-kind" id="fcKind">Forecast</div>
-          <div class="fc-head" id="fcHead">Waiting for readings</div>
-        </div>
-      </div>
-      <p class="fc-body" id="fcBody"></p>
-      <div class="fc-actions">
-        <button id="btnWatch" class="watch" aria-pressed="false">Start night watch</button>
-      </div>
-      <p class="note" id="watchNote" hidden>Night watch keeps this screen on and sounds an alarm if the battery is headed for empty. Leave the phone plugged in with this page open.</p>
-    </section>
-
     <div id="flags" class="stack" hidden></div>
 
     <div class="panel">
@@ -402,7 +388,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
     </div>
 
     <div class="panel stack">
-      <div class="head" style="margin:0"><h2>Alerts</h2></div>
+      <div class="head" style="margin:0"><h2>Forecast</h2></div>
       <div class="two">
         <label>Keep in reserve
           <select id="reserve">
@@ -412,9 +398,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
         </label>
         <label>Needs to last until<input id="wake" type="time" value="08:00"></label>
       </div>
-      <label class="switch">Alarm sound<input id="sound" type="checkbox" checked></label>
-      <button id="btnTest">Test alarm</button>
-      <p class="note">The forecast uses your average use over the last 30 minutes, so a furnace or microwave cycling on and off doesn't throw it off. Alarms only sound while night watch is on. A phone can't hear the battery with the app closed, so it can't warn you then.</p>
+      <p class="note">Used for the reserve line on the chart and the weather plan. The "Empty in" time uses your average over the last 30 minutes, so a furnace or microwave cycling on and off doesn't throw it off.</p>
     </div>
 
     <div class="panel stack">
@@ -987,9 +971,7 @@ function checkAlarm(f) {
 
 async function setWatch(on) {
   watching = on;
-  $('btnWatch').setAttribute('aria-pressed', String(on));
-  $('btnWatch').textContent = on ? 'Night watch is on' : 'Start night watch';
-  $('watchNote').hidden = !on;
+  // night watch's button is gone; nothing turns it on now
   if (on) {
     unlockAudio();
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) { log('Screen wake lock failed: ' + e.message); }
@@ -1519,18 +1501,18 @@ function render() {
   $('volt').textContent = s.voltage.toFixed(2);
   $('amps').textContent = (charging ? '+' : draining ? '−' : '') + Math.abs(s.current).toFixed(1);
   renderSplit();
-  const hf = hoursToFull(s, chargeRate(s));
-  $('eta').hidden = hf == null;
-  if (hf != null) $('eta').textContent = hf === 0 ? 'Full' : `Full in ${dur(hf)} · about ${clock(Date.now() + hf * HOUR)}`;
 
-  // forecast
+  // forecast (still feeds the chart, the weather plan and the line under the watts)
   const f = forecast(s); lastFc = f;
-  $('fc').className = 'fc ' + f.cls;
-  $('fcIcon').innerHTML = f.icon;
-  $('fcKind').textContent = f.kind;
-  $('fcHead').textContent = f.head;
-  $('fcBody').innerHTML = f.body; $('fcBody').hidden = !f.body;
-  if (!s.cached) checkAlarm(f);
+
+  // Under the watts: time until full while charging, time until empty while draining (30-minute average).
+  const hf = hoursToFull(s, chargeRate(s));
+  const he = hf == null && f.a < -IDLE_A && s.dischargeOn !== false ? s.remainAh / -f.a : null;
+  const eta = $('eta');
+  eta.hidden = hf == null && (he == null || he > 72);
+  eta.classList.toggle('drain', hf == null);
+  if (hf != null) eta.textContent = hf === 0 ? 'Full' : `Full in ${dur(hf)} · about ${clock(Date.now() + hf * HOUR)}`;
+  else if (he != null) eta.textContent = `Empty in ${dur(he)} · about ${when(Date.now() + he * HOUR)}`;
 
   // tiles
   const a = avgAmps();
@@ -1679,7 +1661,6 @@ function showLast() {
     stopPolling(); setWatch(false); stopAlarm(); dev && dev.disconnect(); dev = null;
     onLink(false, 'Disconnected. Tap Connect to reconnect.');
   };
-  $('btnWatch').onclick = () => setWatch(!watching);
   $('swCharge').onclick = () => toggleSwitch('charge');
   $('swOutput').onclick = () => toggleSwitch('output');
   $('btnLocate').onclick = locate;
@@ -1699,7 +1680,6 @@ function showLast() {
   $('solar').onchange = () => { const v = Math.max(0, Math.round(+$('solar').value || 0)); store('wc_solar', v ? String(v) : null); renderWeather(); };
   $('btnAck').onclick = () => { stopAlarm(); toast('Alarm silenced. It will ring again if things get worse.'); };
   $('btnSnooze').onclick = () => { stopAlarm(); snoozeUntil = Date.now() + 30 * MIN; alertedLevel = 0; lostSince = 0; };
-  $('btnTest').onclick = () => { unlockAudio(); showAlarm({ head: 'This is a test', body: 'This is what an alarm looks and sounds like. Turn your phone volume up.' }, 'critical'); };
 
   const rerender = () => { alertedLevel = Math.min(alertedLevel, 0); render(); };
   $('units').value = units();
@@ -1708,8 +1688,6 @@ function showLast() {
   $('reserve').onchange = () => { store('wc_reserve', $('reserve').value); rerender(); };
   $('wake').value = wakeTime();
   $('wake').onchange = () => { if ($('wake').value) store('wc_wake', $('wake').value); rerender(); };
-  $('sound').checked = soundOn();
-  $('sound').onchange = () => store('wc_sound', $('sound').checked ? null : 'off');
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => {
     rangeH = +b.dataset.range; store('wc_range', String(rangeH));
     document.querySelectorAll('[data-range]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));

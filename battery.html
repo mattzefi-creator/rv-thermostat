@@ -363,7 +363,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
     <div class="tiles">
       <div class="tile"><small>Avg use, 30 min</small><span id="avgW">--</span></div>
       <div class="tile"><small>Stored</small><span id="energy">--</span></div>
-      <div class="tile"><small>Capacity</small><span id="design">--</span></div>
+      <div class="tile"><small id="designLbl">Capacity</small><span id="design">--</span></div>
       <div class="tile"><small>Health</small><span id="soh">--</span></div>
       <div class="tile"><small>Cycles</small><span id="cycles">--</span></div>
       <div class="tile"><small>Cell spread</small><span id="spread">--</span></div>
@@ -545,6 +545,9 @@ const TDT = {
       voltage: TDT.u16(d, c + 2) / 100,
       remainAh: TDT.u16(d, c + 4) / ahDiv,
       cycles: TDT.u16(d, c + 8),
+      // Full-charge capacity: what the battery actually holds when full. Its state of charge is
+      // remaining ÷ this (checked against every captured frame), so it can differ from the rated size.
+      fullAh: TDT.u16(d, c + 6) / ahDiv,
       designAh: TDT.u16(d, c + 10) / ahDiv,
       soc: TDT.u16(d, c + 12),
       soh: d.length >= c + 16 ? TDT.u16(d, c + 14) : null,
@@ -796,6 +799,9 @@ function addHist(s) {
   }
   trimHist(); saveHist();
 }
+// What the battery holds when full: its own full-charge figure when that's sensible, else the rated size.
+const capAh = s => s && s.fullAh > 0 && s.fullAh >= s.remainAh * 0.98 && s.fullAh < (s.designAh || s.fullAh) * 1.6 ? s.fullAh : (s && s.designAh) || 0;
+
 // Charge rate for the time-to-full estimate: the last 10 minutes when it has been charging the whole
 // time (smooths passing clouds), otherwise the current reading. null when not charging.
 function chargeRate(s) {
@@ -805,9 +811,11 @@ function chargeRate(s) {
 }
 // Hours to full. LiFePO4 charging slows over the last few percent, so the last 5% counts at half rate.
 function hoursToFull(s, amps) {
-  if (!amps || amps <= 0 || !s.designAh) return null;
+  const cap = capAh(s);
+  if (!amps || amps <= 0 || !cap) return null;
   if (s.soc >= 99) return 0;
-  const need = Math.max(0, s.designAh - s.remainAh), tail = Math.min(need, s.designAh * 0.05);
+  // From the battery's own percentage, so it always agrees with the number on screen.
+  const need = Math.max(cap * (100 - s.soc) / 100, cap - s.remainAh, 0), tail = Math.min(need, cap * 0.05);
   return (need - tail) / amps + tail / (amps / 2);
 }
 // Time-weighted average current over the last `mins` minutes (negative = draining).
@@ -865,7 +873,7 @@ const ICONS = {
 };
 function forecast(s) {
   const now = Date.now(), a = avgAmps(), res = reservePct();
-  const resAh = s.designAh * res / 100, wake = nextWake(), toWake = (wake - now) / HOUR;
+  const resAh = capAh(s) * res / 100, wake = nextWake(), toWake = (wake - now) / HOUR;
   const minCell = Math.min(...(s.cells || [3.3]));
   const out = { level: 0, cls: 'good', icon: ICONS.ok, kind: 'On track', head: '', body: '', a, resAh, wake };
   const w = x => Math.round(Math.abs(x * s.voltage));
@@ -893,7 +901,7 @@ function forecast(s) {
   }
   if (a >= -IDLE_A) {
     if (a > IDLE_A) {
-      const full = (s.designAh - s.remainAh) / a;
+      const full = (capAh(s) - s.remainAh) / a;
       return { ...out, kind: 'Charging', head: s.soc >= 99 ? 'Full' : `Charging at ${w(a)} W`,
         body: s.soc >= 99 ? '' : `Full around <b>${when(now + full * HOUR)}</b> at this rate.` };
     }
@@ -992,7 +1000,7 @@ function drawChart(f) {
   const Y = p => T + (100 - p) / 100 * (H - T - B);
   const pts = hist.filter(p => p.t >= x0);
   if (!pts.length) { box.innerHTML = '<p class="empty">The chart fills in as readings come in. Keep this page open to build up history.</p>'; return; }
-  const pct = p => p.ah != null && st?.designAh ? Math.max(0, Math.min(100, p.ah / st.designAh * 100)) : p.soc;
+  const pct = p => p.ah != null && capAh(st) ? Math.max(0, Math.min(100, p.ah / capAh(st) * 100)) : p.soc;
 
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Charge over the last ${rangeH} hours">`;
   for (const g of [0, 25, 50, 75, 100]) {
@@ -1022,8 +1030,8 @@ function drawChart(f) {
   // forecast from now at the 30-minute average
   const last = pts[pts.length - 1], p0 = pct(last);
   s += `<line class="now" x1="${X(now)}" x2="${X(now)}" y1="${T}" y2="${H - B}"/>`;
-  if (st && f.a < -IDLE_A && st.designAh) {
-    const perH = f.a / st.designAh * 100;
+  if (st && f.a < -IDLE_A && capAh(st)) {
+    const perH = f.a / capAh(st) * 100;
     let tEnd = Math.min(x1, now + p0 / -perH * HOUR);
     const pEnd = Math.max(0, p0 + perH * (tEnd - now) / HOUR);
     s += `<path class="proj" d="M${X(now)} ${Y(p0)} L${X(tEnd)} ${Y(pEnd)}"/>`;
@@ -1162,7 +1170,7 @@ function weatherPlan(s, f) {
   const v = s.voltage || 13.2;
   const solarAh = panelW() && psh != null ? panelW() * psh * 0.75 / v : null;
   const ahAtWake = f.a < -IDLE_A ? Math.max(0, s.remainAh + f.a * (wake - now) / HOUR) : s.remainAh;
-  const needAh = Math.max(0, s.designAh - ahAtWake);
+  const needAh = Math.max(0, capAh(s) - ahAtWake);
   const cellT = (s.temps || []).length > 2 ? Math.min(...s.temps.slice(2)) : null;
   const sameDay = di >= 0 && new Date(wx.d.t[di] * 1000).toDateString() === new Date(now).toDateString();
 
@@ -1171,7 +1179,7 @@ function weatherPlan(s, f) {
   if (freezeH) {
     tips.push(['warning', `Below freezing for about ${freezeH} hours tonight, down to ${temp(low)}. The furnace will cycle more than it is now, so plan on using more than the forecast above shows.`]);
     lvl = 1;
-    if (f.level >= 1 || ahAtWake < s.designAh * (res + 15) / 100)
+    if (f.level >= 1 || ahAtWake < capAh(s) * (res + 15) / 100)
       tips.push(['serious', 'Turn the thermostat down a few degrees overnight. On a cold night the furnace blower is usually the biggest draw on the battery.']);
   }
   if (psh != null) {
@@ -1489,7 +1497,7 @@ function render() {
   $('ringFill').style.strokeDashoffset = String(C * (1 - socC / 100));
   $('ring').className = 'ring' + (s.soc <= res ? ' critical' : s.soc <= res + 15 ? ' warning' : '');
   $('soc').textContent = s.soc;
-  $('ahLeft').textContent = s.remainAh.toFixed(0) + ' of ' + s.designAh.toFixed(0) + ' Ah';
+  $('ahLeft').textContent = s.remainAh.toFixed(0) + ' of ' + capAh(s).toFixed(0) + ' Ah';
   $('ringLabel').setAttribute('aria-label', `Charge ${s.soc} percent, ${s.remainAh.toFixed(0)} amp hours left`);
 
   const charging = s.current > IDLE_A, draining = s.current < -IDLE_A;
@@ -1516,7 +1524,8 @@ function render() {
   const a = avgAmps();
   $('avgW').textContent = (a > IDLE_A ? '+' : '') + Math.round(Math.abs(a * s.voltage)) + ' W';
   $('energy').textContent = (s.remainAh * s.voltage / 1000).toFixed(2) + ' kWh';
-  $('design').textContent = s.designAh.toFixed(0) + ' Ah';
+  $('design').textContent = capAh(s).toFixed(0) + ' Ah';
+  $('designLbl').textContent = Math.round(capAh(s)) !== Math.round(s.designAh || 0) ? `Holds (${Math.round(s.designAh)} rated)` : 'Capacity';
   $('soh').textContent = s.soh != null ? s.soh + '%' : '--';
   $('cycles').textContent = s.cycles;
 

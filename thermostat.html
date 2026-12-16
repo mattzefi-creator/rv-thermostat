@@ -116,6 +116,19 @@ input, select { font: inherit; color: var(--ink); background: var(--bg); border:
 .result.bad { background: var(--warn-soft); color: var(--bad); }
 
 /* propane */
+.tanks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tank { display: grid; justify-items: center; gap: 6px; text-align: center; }
+.cyl { position: relative; width: 74px; height: 116px; border-radius: 26px 26px 14px 14px; background: var(--line); overflow: hidden; box-shadow: inset 0 0 0 2px var(--line); }
+.cyl::before { content: ""; position: absolute; top: -10px; left: 50%; transform: translateX(-50%); width: 30px; height: 18px; border-radius: 6px; background: var(--muted); opacity: .35; }
+.cyl i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--heat); transition: height .5s; }
+.cyl.low i { background: var(--bad); }
+.cyl span { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-size: 1.05rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tname { font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.inuse { font-style: normal; font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 2px 7px; border-radius: 999px; background: var(--ok-soft); color: var(--ok); }
+.tlb { font-size: .9rem; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.3em; }
+.tbtns { display: grid; gap: 6px; width: 100%; }
+.tbtns button { min-height: 40px; padding: 6px 8px; font-size: .88rem; }
+@media (prefers-reduced-motion: reduce) { .cyl i { transition: none; } }
 .prop-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .prop-left { font-size: 1.7rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .prop-bar { height: 12px; border-radius: 999px; background: var(--line); overflow: hidden; }
@@ -226,27 +239,32 @@ pre { font: .75rem/1.4 var(--mono); background: var(--bg); border-radius: 8px; p
 
     <div id="propPanel" class="panel stack">
       <h2>Propane</h2>
-      <div id="propTank" class="stack" style="gap:6px">
-        <div class="prop-top"><span class="prop-left" id="propLeft">--</span><span class="note" id="propPct"></span></div>
-        <div class="prop-bar" id="propBar"><i></i></div>
+      <div class="tanks">
+        <div class="tank">
+          <div class="cyl" id="cylL" role="img" aria-label="Left tank level"><i></i><span>?</span></div>
+          <div class="tname">Left <em class="inuse" id="useL" hidden>In use</em></div>
+          <div class="tlb" id="lbL">Not set</div>
+          <div class="tbtns"><button data-fill="L">Filled</button><button data-empty="L">Emptied</button></div>
+        </div>
+        <div class="tank">
+          <div class="cyl" id="cylR" role="img" aria-label="Right tank level"><i></i><span>?</span></div>
+          <div class="tname">Right <em class="inuse" id="useR" hidden>In use</em></div>
+          <div class="tlb" id="lbR">Not set</div>
+          <div class="tbtns"><button data-fill="R">Filled</button><button data-empty="R">Emptied</button></div>
+        </div>
       </div>
       <ul class="tips" id="propTips"></ul>
-      <div class="row"><button id="propFilled">Tank just filled</button><button id="propSetBtn">Set level</button></div>
-      <div id="propSet" class="row" hidden>
-        <select id="propLevel" aria-label="Tank level"><option value="100">100%</option><option value="90">90%</option><option value="80">80%</option><option value="75">75%</option><option value="70">70%</option><option value="60">60%</option><option value="50">50%</option><option value="40">40%</option><option value="30">30%</option><option value="25">25%</option><option value="20">20%</option><option value="10">10%</option></select>
-        <button id="propSetOk" class="primary">Save</button>
-      </div>
       <button id="propLocate" hidden>Use my location for the weather</button>
       <details>
         <summary>Propane settings</summary>
         <div class="stack" style="margin-top:8px">
           <label>Furnace size (on its label)<select id="propBtu"><option value="16000">16,000 BTU</option><option value="20000">20,000 BTU</option><option value="25000">25,000 BTU</option><option value="30000">30,000 BTU</option><option value="35000">35,000 BTU</option><option value="40000">40,000 BTU</option></select></label>
-          <label>Tanks<select id="propTankSize"><option value="20">One 20 lb tank</option><option value="30">One 30 lb tank</option><option value="40">Two 20 lb tanks</option><option value="60">Two 30 lb tanks</option><option value="40.1">One 40 lb tank</option></select></label>
+          <label>Tank size<select id="propTankSize"><option value="20">20 lb each</option><option value="30">30 lb each</option></select></label>
           <label class="check"><input type="checkbox" id="propFridge"> Fridge runs on propane too</label>
           <p class="note" id="propModel"></p>
         </div>
       </details>
-      <p class="note">Estimates. The furnace is counted from when this page sees it heating; the gaps are filled in from the weather. The stove and water heater aren't counted.</p>
+      <p class="note">Estimates. Propane comes out of the tank marked In use; when you mark it emptied, the other tank takes over, like an auto-changeover regulator. The furnace is counted from when this page sees it heating, and the gaps are filled in from the weather. The stove and water heater aren't counted.</p>
     </div>
 
     <div class="panel stack">
@@ -635,9 +653,9 @@ const HR = 3600e3, LB_PER_GAL = 4.24, BTU_PER_GAL = 91500;
 const FRIDGE_LB_H = 1300 / BTU_PER_GAL * LB_PER_GAL; // absorption fridge on propane, about 1,300 BTU/h
 const HEATING_MODES = [4, 11];
 const jload = (k, d) => { try { return JSON.parse(load(k) || 'null') ?? d; } catch (e) { return d; } };
-const propCfg = () => ({ btu: 30000, tank: 20, fridge: false, fillAt: 0, fillLb: 0, ...jload('et_prop', {}) });
+// snap: tank levels (lb, or null when unknown) and which tank is in use, as of snap.at.
+const propCfg = () => { const p = { btu: 30000, size: 20, fridge: false, snap: null, ...jload('et_prop', {}) }; if (![20, 30].includes(p.size)) p.size = 20; return p; };
 const saveProp = p => store('et_prop', JSON.stringify(p));
-const tankLb = p => Math.floor(p.tank); // 40.1 marks a single 40 lb tank
 const hourOf = t => { const d = new Date(t); d.setMinutes(0, 0, 0); return d.getTime(); };
 let runlog = jload('et_runlog', {}), lastObs = null;
 
@@ -667,7 +685,8 @@ async function propWeather(force) {
   if (!l || pwxLoading) return;
   if (!force && pwx && Date.now() - pwx.at < HR && pwx.lat === l.lat && pwx.lon === l.lon) return;
   const p = propCfg();
-  const past = Math.min(92, Math.max(2, Math.ceil((Date.now() - (p.fillAt || Date.now())) / 86400e3) + 1));
+  const since = p.snap ? p.snap.at : Date.now();
+  const past = Math.min(92, Math.max(2, Math.ceil((Date.now() - since) / 86400e3) + 1));
   pwxLoading = true;
   try {
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${l.lat}&longitude=${l.lon}&hourly=temperature_2m&temperature_unit=fahrenheit&timezone=auto&timeformat=unixtime&past_days=${past}&forecast_days=3`);
@@ -694,15 +713,15 @@ function learnK() {
 const burnFrac = (k, sp, out) => Math.min(1, Math.max(0, k * (sp - out)));
 const lbPerBurnHour = btu => btu / BTU_PER_GAL * LB_PER_GAL;
 
-// Propane used since the fill: watched burning plus an estimate for the hours nobody watched.
-function usedSinceFill(p, k) {
+// Propane used since t0: watched burning plus an estimate for the hours nobody watched.
+function usedSince(t0, p, k) {
   const now = Date.now(), perH = lbPerBurnHour(p.btu);
   let lb = 0, estLb = 0, mode = st ? st.mode : 4, sp = st ? st.heat : 65;
   // settings in effect at the fill: the last watched hour before it, if any
-  const before = Object.keys(runlog).map(Number).filter(h => h < p.fillAt).sort((a, b) => a - b).pop();
+  const before = Object.keys(runlog).map(Number).filter(h => h < t0).sort((a, b) => a - b).pop();
   if (before != null) { mode = runlog[before].mode; sp = runlog[before].sp; }
-  for (let h = hourOf(p.fillAt); h < now; h += HR) {
-    const start = Math.max(h, p.fillAt), end = Math.min(h + HR, now), span = end - start;
+  for (let h = hourOf(t0); h < now; h += HR) {
+    const start = Math.max(h, t0), end = Math.min(h + HR, now), span = end - start;
     if (span <= 0) continue;
     const r = runlog[h];
     if (r) { mode = r.mode; sp = r.sp; }
@@ -740,9 +759,26 @@ function nightWindow() {
   return [a.getTime(), b.getTime()];
 }
 
+const other = t => t === 'L' ? 'R' : 'L';
+const NAME = { L: 'Left', R: 'Right' };
+function tankLevels(p, k) {
+  const sn = p.snap;
+  if (!sn) return null;
+  const used = usedSince(sn.at, p, k);
+  const lv = { L: sn.L, R: sn.R };
+  let active = sn.active, rem = used.lb;
+  if (lv[active] != null) {
+    const take = Math.min(lv[active], rem); lv[active] -= take; rem -= take;
+    if (lv[active] <= 0.05 && lv[other(active)] != null && lv[other(active)] > 0) {
+      active = other(active);
+      const t2 = Math.min(lv[active], rem); lv[active] -= t2;
+    }
+  }
+  return { L: lv.L, R: lv.R, active, used };
+}
 function renderProp() {
-  const p = propCfg(), cap = tankLb(p);
-  $('propBtu').value = String(p.btu); $('propTankSize').value = String(p.tank); $('propFridge').checked = !!p.fridge;
+  const p = propCfg(), cap = p.size;
+  $('propBtu').value = String(p.btu); $('propTankSize').value = String(p.size); $('propFridge').checked = !!p.fridge;
   const l = wxLoc();
   $('propLocate').hidden = !!l;
   if (l) propWeather();
@@ -751,18 +787,24 @@ function renderProp() {
     ? `Learned from ${hours} hours of watching the furnace: about ${Math.round(k * 100 * 10) / 10}% burn time per °F colder outside than the setpoint.`
     : `Using a typical RV estimate until the page has watched the furnace for 6 heating hours (${hours} so far). Leaving this page open on cold evenings teaches it your RV.`;
   const tips = [];
-  let left = null;
-  if (!p.fillAt) {
-    $('propLeft').textContent = '--'; $('propPct').textContent = '';
-    tips.push(['', 'Tap <b>Tank just filled</b> after your next fill-up, or <b>Set level</b> from your gauge, to start tracking.']);
-  } else {
-    const used = usedSinceFill(p, k);
-    left = Math.max(0, p.fillLb - used.lb);
-    const pct = Math.round(left / cap * 100);
-    $('propLeft').textContent = `About ${fmtLb(left)} left`;
-    $('propPct').textContent = `${pct}% of ${cap} lb`;
-    const bar = $('propBar'); bar.firstElementChild.style.width = Math.min(100, pct) + '%'; bar.className = 'prop-bar' + (pct <= 20 ? ' low' : '');
-    tips.push(['', `Used about ${fmtLb(used.lb)} since ${whenTxt(p.fillAt)}` + (used.estLb > 0.05 ? `, ${fmtLb(used.estLb)} of it estimated from the weather.` : '.')]);
+  const lv = tankLevels(p, k);
+  for (const t of ['L', 'R']) {
+    const v = lv ? lv[t] : null, cyl = $('cyl' + t);
+    const pct = v == null ? 0 : Math.max(0, Math.min(100, Math.round(v / cap * 100)));
+    cyl.firstElementChild.style.height = pct + '%';
+    cyl.classList.toggle('low', v != null && pct <= 20);
+    cyl.lastElementChild.textContent = v == null ? '?' : pct + '%';
+    cyl.setAttribute('aria-label', `${NAME[t]} tank ${v == null ? 'level unknown' : 'about ' + pct + ' percent'}`);
+    $('lb' + t).textContent = v == null ? 'Not set' : `About ${fmtLb(Math.max(0, v))} of ${cap}`;
+    $('use' + t).hidden = !lv || lv.active !== t;
+  }
+  // propane left in the tank in use, and in both together (unknown tanks count as nothing)
+  const inUse = lv && lv[lv.active] != null ? Math.max(0, lv[lv.active]) : null;
+  const spare = lv && lv[other(lv.active)] != null ? Math.max(0, lv[other(lv.active)]) : 0;
+  if (!lv) tips.push(['', 'Tap <b>Filled</b> or <b>Emptied</b> under each tank to start tracking.']);
+  else {
+    if (lv.L == null || lv.R == null) tips.push(['', `Tap <b>Filled</b> under the ${lv.L == null ? 'left' : 'right'} tank once it's full, so it's counted too.`]);
+    if (lv.used.lb > 0.05) tips.push(['', `Used about ${fmtLb(lv.used.lb)} since ${whenTxt(p.snap.at)}` + (lv.used.estLb > 0.05 ? `, ${fmtLb(lv.used.estLb)} of it estimated from the weather.` : '.')]);
   }
   if (!l) tips.push(['', 'Add your location so it can predict from the weather.']);
   else if (!pwx) tips.push(['', pwxFailed ? 'Couldn\'t get the weather. It needs an internet connection.' : 'Getting the weather…']);
@@ -771,12 +813,24 @@ function renderProp() {
     const day = fc.slice(0, 24), lb24 = day.reduce((t, h) => t + h.lb, 0), low = Math.min(...day.map(h => h.out));
     if (st && !HEATING_MODES.includes(st.mode)) tips.push(['', 'The heat is off, so the furnace isn\'t using propane right now.']);
     else if (day.length) tips.push(['', `Next 24 hours: about ${fmtLb(lb24)} at ${st ? st.heat : '--'}°F, with a low of ${Math.round(low)}°F.`]);
-    if (left != null && left < 0.3) tips.push(['', '<b>The estimate says the tank is about empty.</b> Check the gauge and use <b>Set level</b> to correct it.']);
-    else if (left != null) {
-      let rem = left, at = null;
-      for (const h of fc) { rem -= h.lb; if (rem <= 0) { at = h.t; break; } }
-      if (at) tips.push(['', `<b>Runs out around ${whenTxt(at)}</b> at this setting and weather.`]);
-      else if (fc.length) tips.push(['save', `Lasts past ${whenTxt(fc[fc.length - 1].t)} at this setting and weather.`]);
+    if (inUse != null) {
+      if (inUse < 0.3 && spare < 0.3) tips.push(['', '<b>Both tanks are about empty</b> by the estimate. Tap <b>Filled</b> after filling.']);
+      else {
+        let rem = inUse, firstOut = null, bothOut = null;
+        for (const h of fc) {
+          rem -= h.lb;
+          if (firstOut == null && rem <= 0) firstOut = h.t;
+          if (rem <= -spare) { bothOut = h.t; break; }
+        }
+        const nm = NAME[lv.active], nm2 = NAME[other(lv.active)];
+        if (inUse < 0.3) tips.push(['', `The ${nm.toLowerCase()} tank is about empty, so the ${nm2.toLowerCase()} one should be taking over.`]);
+        else if (firstOut) tips.push(['', `<b>${nm} tank runs out around ${whenTxt(firstOut)}</b>` + (spare > 0.3 ? `, then the ${nm2.toLowerCase()} tank takes over.` : '.')]);
+        else if (fc.length) tips.push(['save', `${nm} tank lasts past ${whenTxt(fc[fc.length - 1].t)}.`]);
+        if (spare > 0.3) {
+          if (bothOut) tips.push(['', `<b>Both tanks run out around ${whenTxt(bothOut)}</b> at this setting and weather.`]);
+          else if (firstOut && fc.length) tips.push(['save', `Both tanks together last past ${whenTxt(fc[fc.length - 1].t)}.`]);
+        }
+      }
     }
     // saver: what turning it down overnight would save
     if (st && HEATING_MODES.includes(st.mode)) {
@@ -790,11 +844,26 @@ function renderProp() {
 }
 function wireProp() {
   const upd = f => { const p = propCfg(); f(p); saveProp(p); renderProp(); };
-  $('propFilled').onclick = () => upd(p => { p.fillAt = Date.now(); p.fillLb = tankLb(p); toast('Tank marked full.'); });
-  $('propSetBtn').onclick = () => { $('propSet').hidden = !$('propSet').hidden; };
-  $('propSetOk').onclick = () => { upd(p => { p.fillAt = Date.now(); p.fillLb = tankLb(p) * +$('propLevel').value / 100; }); $('propSet').hidden = true; toast('Tank level saved.'); };
+  // Each event starts a new snapshot from the current estimate, then applies the change.
+  const event = (t, filled) => upd(p => {
+    const lv = tankLevels(p, learnK().k);
+    const snap = lv ? { L: lv.L, R: lv.R, active: lv.active } : { L: null, R: null, active: t };
+    if (snap.L != null) snap.L = Math.max(0, snap.L);
+    if (snap.R != null) snap.R = Math.max(0, snap.R);
+    snap[t] = filled ? p.size : 0;
+    if (filled && !(snap[snap.active] > 0.3)) snap.active = t;        // nothing left in the one in use: draw from this one
+    if (!filled && snap.active === t) snap.active = other(t);          // emptied the one in use: the other takes over
+    snap.at = Date.now();
+    p.snap = snap;
+    toast(`${NAME[t]} tank marked ${filled ? 'full' : 'empty'}.`);
+  });
+  document.querySelectorAll('[data-fill]').forEach(b => b.onclick = () => event(b.dataset.fill, true));
+  document.querySelectorAll('[data-empty]').forEach(b => b.onclick = () => event(b.dataset.empty, false));
   $('propBtu').onchange = () => upd(p => { p.btu = +$('propBtu').value; });
-  $('propTankSize').onchange = () => upd(p => { const was = tankLb(p); p.tank = +$('propTankSize').value; if (p.fillAt) p.fillLb = p.fillLb / was * tankLb(p); });
+  $('propTankSize').onchange = () => upd(p => {
+    const was = p.size; p.size = +$('propTankSize').value;
+    if (p.snap) for (const t of ['L', 'R']) if (p.snap[t] != null) p.snap[t] = p.snap[t] / was * p.size;
+  });
   $('propFridge').onchange = () => upd(p => { p.fridge = $('propFridge').checked; });
   $('propLocate').onclick = () => {
     if (!navigator.geolocation) { toast('This browser can\'t share your location.'); return; }

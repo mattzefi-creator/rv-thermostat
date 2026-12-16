@@ -1619,13 +1619,14 @@ async function connect(demo, showAll, auto) {
   if (!demo) $('linkMsg').textContent = auto ? 'Connecting to your battery…' : 'Pick your battery in the list…';
   try {
     await dev.pick(showAll, auto);
+    clearTimeout(lookTimer); lookFails = 0;
     got(await dev.read());
     showDash(); startPolling();
   } catch (e) {
     log('Connect failed: ' + e.message);
     if (auto) {
       onLink(false, dev.device ? 'Battery not in range yet. Retrying…' : 'Tap anywhere to connect to your battery.');
-      if (dev.device) { fails = 1; lastTry = Date.now(); startPolling(); } else armTapToConnect();
+      if (dev.device) { fails = 1; lastTry = Date.now(); startPolling(); } else { armTapToConnect(); lookAgainLater(); }
       return;
     }
     toast(hint(e));
@@ -1633,6 +1634,15 @@ async function connect(demo, showAll, auto) {
     if (!/cancel/i.test(e.message)) $('findHelp').open = true;
     armTapToConnect();
   } finally { btn.disabled = false; btn.classList.remove('busy'); }
+}
+
+// The browser's list of remembered devices can come up empty when the page first opens. Keep looking
+// for the saved battery in the background (same retry schedule) while a tap still works right away.
+let lookTimer = null, lookFails = 0;
+function lookAgainLater() {
+  if (!load('wc_dev') || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+  clearTimeout(lookTimer);
+  lookTimer = setTimeout(() => { if (!linked && !document.hidden) connect(false, false, true); else if (!linked) lookAgainLater(); }, BleLink.backoff(lookFails++));
 }
 
 // iPhone only lets a page start Bluetooth from a tap, so the first tap anywhere connects.

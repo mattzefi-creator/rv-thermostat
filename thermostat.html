@@ -508,6 +508,7 @@ async function connect(demo, showAll, auto) {
   if (!demo && !$('controls').hidden) $('linkMsg').textContent = 'Connecting…';
   try {
     await dev.pick(showAll, auto);
+    clearTimeout(lookTimer); lookFails = 0;
     gotStatus(await dev.status());
     showControls(); startPolling();
   } catch (e) {
@@ -515,12 +516,21 @@ async function connect(demo, showAll, auto) {
     if (auto) {
       // Saved thermostat found but not answering (out of range, or the Micro-Air app has it): keep trying.
       if (dev.device) { onLink(false, 'Thermostat not in range yet. Retrying…'); fails = 1; lastTry = Date.now(); startPolling(); }
-      else { onLink(false, 'Tap anywhere to connect.'); armTapToConnect(); }
+      else { onLink(false, 'Tap anywhere to connect.'); armTapToConnect(); lookAgainLater(); }
       return;
     }
     toast(hint(e)); onLink(false, 'Couldn\'t connect. ' + hint(e));
     $('setupLog').hidden = false; $('setupLog').textContent = $('log').textContent;
   } finally { btn.disabled = false; btn.classList.remove('busy'); }
+}
+
+// The browser's list of remembered devices can come up empty when the page first opens. Keep looking
+// for the saved thermostat in the background (same retry schedule) while a tap still works right away.
+let lookTimer = null, lookFails = 0;
+function lookAgainLater() {
+  if (!load('et_dev') || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+  clearTimeout(lookTimer);
+  lookTimer = setTimeout(() => { if (!linked && !document.hidden) connect(false, false, true); else if (!linked) lookAgainLater(); }, BleLink.backoff(lookFails++));
 }
 
 // iPhone only lets a page start Bluetooth from a tap, so the first tap anywhere connects.

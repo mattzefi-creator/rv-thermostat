@@ -272,6 +272,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--bg); border-radius: 8px; p
 </main>
 <div id="toast" class="toast" role="status" hidden></div>
 
+<script src="ble-link.js"></script>
 <script>
 'use strict';
 // ---------- Protocol (from community reverse-engineering of the EasyTouch BLE interface) ----------
@@ -314,24 +315,13 @@ class EasyTouch {
   // Reuse the thermostat picked last time, skipping the chooser, where the browser allows it.
   async remembered() {
     const id = load('et_dev');
-    log('Browser support: getDevices ' + (navigator.bluetooth.getDevices ? 'yes' : 'no') + ', watchAdvertisements ' + ('watchAdvertisements' in (window.BluetoothDevice?.prototype || {}) ? 'yes' : 'no'));
+    log(BleLink.support().text);
     if (!id || !navigator.bluetooth.getDevices) return false;
     try {
       const all = await navigator.bluetooth.getDevices();
       const d = all.find(x => x.id === id) || all.find(x => (x.name || '').replace(/\s/g, '').startsWith('EasyTouch'));
       if (!d) { log('Saved thermostat not in the browser\'s list'); return false; }
       this.use(d); log('Reusing saved thermostat "' + (d.name || '') + '"');
-      // A remembered device often can't connect until the browser has heard it advertise again.
-      if (d.watchAdvertisements) {
-        const ac = new AbortController();
-        try {
-          await withTimeout(new Promise(res => {
-            d.addEventListener('advertisementreceived', res, { once: true });
-            d.watchAdvertisements({ signal: ac.signal }).catch(() => {});
-          }), 8000, 'Waiting for thermostat');
-          log('Thermostat is in range');
-        } catch (e) { log(e.message); } finally { ac.abort(); }
-      }
       return true;
     } catch (e) { log('Saved-device lookup failed: ' + e.message); return false; }
   }
@@ -348,10 +338,18 @@ class EasyTouch {
     store('et_dev', this.device.id);
     log('Picked "' + (this.device.name || '(no name)') + '" id ' + this.device.id);
   }
+  // Drop the link so the next request reconnects from scratch.
+  // Also drop any queued request still waiting on the old link.
+  resetLink() { this.chars = null; this.q = Promise.resolve(); BleLink.reset(this.device); }
   async ensure() {
     if (this.chars && this.device.gatt.connected) return;
+    try { await this.connectLink(); }
+    catch (e) { this.resetLink(); throw e; }
+  }
+  async connectLink() {
     log('Connecting…');
-    const server = await withTimeout(this.device.gatt.connect(), 10000, 'Bluetooth connect');
+    // Connects right away; if the thermostat doesn't answer, waits for it to advertise and tries again.
+    const server = await BleLink.connectGatt(this.device, { log });
     const svc = await withTimeout(server.getPrimaryService(SERVICE), 8000, 'Finding thermostat service');
     this.chars = {
       pass: await svc.getCharacteristic(CH_PASS),
@@ -455,10 +453,20 @@ function render() {
 function saveLast() { if (st && !(dev instanceof Demo)) { const { raw, ...rest } = st; store('et_last', JSON.stringify({ ...rest, at: Date.now() })); } }
 function gotStatus(s) { st = s; st.at = Date.now(); recordRun(s); render(); saveLast(); }
 
+// gen changes when a fresh connection is started; a request from before that is ignored when it ends.
+let refreshing = false, fails = 0, lastTry = 0, lastPoll = 0, gen = 0;
 async function refresh() {
-  if (!dev || dev instanceof Demo && !linked) return;
-  try { gotStatus(await dev.status()); }
-  catch (e) { log('Status failed: ' + e.message); onLink(false, 'Lost the connection. ' + hint(e)); }
+  if (!dev || dev instanceof Demo && !linked || refreshing) return;
+  refreshing = true;
+  const my = gen;
+  try { const s = await dev.status(); if (my !== gen) return; gotStatus(s); fails = 0; lastPoll = Date.now(); }
+  catch (e) {
+    if (my !== gen) return;
+    fails++;
+    log('Status failed: ' + e.message);
+    onLink(false, `Lost the thermostat. Trying again in ${Math.round(BleLink.backoff(fails - 1) / 1000)} seconds.`);
+    if (dev.resetLink) dev.resetLink(); // next try reconnects from scratch
+  } finally { if (my === gen) refreshing = false; }
 }
 
 function hint(e) {
@@ -468,7 +476,20 @@ function hint(e) {
   return m;
 }
 
-function startPolling() { stopPolling(); pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 20000); }
+// Read every 20 seconds while connected. When the link drops, keep retrying without a tap
+// (3 s, 10 s, 20 s, then every 30 s), so it reconnects by itself when you come back in range.
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    if (document.hidden || !dev) return;
+    const now = Date.now();
+    if (!linked && !(dev instanceof Demo)) {
+      if (now - lastTry < BleLink.backoff(Math.max(0, fails - 1))) return;
+      lastTry = now; $('linkMsg').textContent = 'Reconnecting…';
+      refresh();
+    } else if (now - lastPoll >= 20000) { lastPoll = now; refresh(); }
+  }, 3000);
+}
 function stopPolling() { clearInterval(pollTimer); }
 
 function showControls() { $('setup').hidden = true; $('controls').hidden = false; }
@@ -491,7 +512,12 @@ async function connect(demo, showAll, auto) {
     showControls(); startPolling();
   } catch (e) {
     log('Connect failed: ' + e.message);
-    if (auto) { onLink(false, 'Tap anywhere to connect.'); armTapToConnect(); return; }
+    if (auto) {
+      // Saved thermostat found but not answering (out of range, or the Micro-Air app has it): keep trying.
+      if (dev.device) { onLink(false, 'Thermostat not in range yet. Retrying…'); fails = 1; lastTry = Date.now(); startPolling(); }
+      else { onLink(false, 'Tap anywhere to connect.'); armTapToConnect(); }
+      return;
+    }
     toast(hint(e)); onLink(false, 'Couldn\'t connect. ' + hint(e));
     $('setupLog').hidden = false; $('setupLog').textContent = $('log').textContent;
   } finally { btn.disabled = false; btn.classList.remove('busy'); }
@@ -841,7 +867,17 @@ function wireProp() {
     else adjust(st.mode === 2 ? 'cool' : st.mode === 6 ? 'dry' : 'heat', d);
     return true;
   }));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && dev) refresh(); });
+  // Coming back to the app: iOS often drops Bluetooth in the background without telling the page,
+  // so a stale reading means start a fresh connection now instead of waiting for a read to time out.
+  BleLink.onReturn(() => {
+    if (!dev) return;
+    if (!(dev instanceof Demo) && (!linked || !st || Date.now() - (st.at || 0) > BleLink.STALE_MS)) {
+      if (dev.resetLink) dev.resetLink();
+      gen++; refreshing = false;
+      fails = 0; lastTry = Date.now(); $('linkMsg').textContent = 'Reconnecting…';
+    }
+    refresh();
+  });
   // Open on the controls with the last reading, then try a silent reconnect.
   const onControls = showControlsOrSetup();
   if ('bluetooth' in navigator && load('et_pw') && load('et_dev') && navigator.bluetooth.getDevices) {

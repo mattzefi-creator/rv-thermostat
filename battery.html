@@ -461,6 +461,7 @@ pre { font: .75rem/1.4 var(--mono); background: var(--soft); border-radius: 8px;
 </div>
 <div id="toast" class="toast" role="status" hidden></div>
 
+<script src="ble-link.js"></script>
 <script src="victron.js"></script>
 <script id="protocol">
 'use strict';
@@ -617,16 +618,6 @@ class Battery {
         || all.find(x => /^(XDZ|WT)/.test(x.name || ''));
       if (!d) { log('Saved battery not in the browser\'s list'); return false; }
       this.use(d); log('Reusing saved battery "' + (d.name || '') + '"');
-      if (d.watchAdvertisements) {
-        const ac = new AbortController();
-        try {
-          await withTimeout(new Promise(res => {
-            d.addEventListener('advertisementreceived', res, { once: true });
-            d.watchAdvertisements({ signal: ac.signal }).catch(() => {});
-          }), 8000, 'Waiting for battery');
-          log('Battery is in range');
-        } catch (e) { log(e.message); } finally { ac.abort(); }
-      }
       return true;
     } catch (e) { log('Saved-device lookup failed: ' + e.message); return false; }
   }
@@ -639,10 +630,17 @@ class Battery {
     store('wc_dev', this.device.id); store('wc_name', this.device.name || null);
     log('Picked "' + (this.device.name || '(no name)') + '" id ' + this.device.id);
   }
+  // Drop the link so the next read reconnects from scratch.
+  // Also drop any queued request still waiting on the old link.
+  resetLink() { this.rx = null; this.buf = []; this.waiter = null; this.q = Promise.resolve(); BleLink.reset(this.device); }
   async ensure() {
     if (this.rx && this.device.gatt.connected) return;
+    try { await this.connectLink(); }
+    catch (e) { this.resetLink(); throw e; }
+  }
+  async connectLink() {
     log('Connecting…');
-    const server = await withTimeout(this.device.gatt.connect(), 12000, 'Bluetooth connect');
+    const server = await BleLink.connectGatt(this.device, { log });
     let svc = null, sid = 0;
     for (const s of TDT.SERVICES) {
       try { svc = await withTimeout(server.getPrimaryService(uuid(s)), 6000, 'Service lookup'); sid = s; break; } catch (e) { log('No service ' + s.toString(16)); }
@@ -1567,19 +1565,25 @@ function got(s) {
   addHist(s); render(); saveLast();
 }
 
-let lostSince = 0;
+// gen changes when a fresh connection is started; a request from before that is ignored when it ends.
+let lostSince = 0, refreshing = false, fails = 0, gen = 0;
 async function refresh() {
-  if (!dev || (dev instanceof Demo && !linked)) return;
-  try { got(await dev.read()); lostSince = 0; showDash(); }
+  if (!dev || (dev instanceof Demo && !linked) || refreshing) return;
+  refreshing = true;
+  const my = gen;
+  try { const r = await dev.read(); if (my !== gen) return; got(r); lostSince = 0; fails = 0; showDash(); }
   catch (e) {
-    log('Read failed: ' + e.message); onLink(false, 'Lost the battery. Retrying on its own every 20 seconds.');
+    if (my !== gen) return;
+    fails++;
+    log('Read failed: ' + e.message);
+    onLink(false, `Lost the battery. Trying again in ${Math.round(BleLink.backoff(fails - 1) / 1000)} seconds.`);
     // During night watch, losing the battery for 3 minutes is itself worth waking up for.
     lostSince = lostSince || Date.now();
     if (watching && Date.now() - lostSince > 3 * MIN && Date.now() > snoozeUntil && !alarmLoop) {
       showAlarm({ head: 'Lost touch with the battery', body: 'The phone can\'t reach the battery, so it can\'t warn you if it runs low. Move the phone closer.' }, 'serious');
     }
-    if (dev instanceof Battery) dev.rx = null; // next poll reconnects
-  }
+    if (dev instanceof Battery) dev.resetLink(); // next try reconnects from scratch
+  } finally { if (my === gen) refreshing = false; }
 }
 
 function hint(e) {
@@ -1589,15 +1593,15 @@ function hint(e) {
   return m;
 }
 
-// Keep reading every 5 seconds. When the battery drops out, keep retrying every 20 seconds
-// without a tap, so it reconnects by itself when you come back in range.
+// Keep reading every 5 seconds. When the battery drops out, keep retrying without a tap
+// (3 s, 10 s, 20 s, then every 30 s), so it reconnects by itself when you come back in range.
 let lastTry = 0;
 function startPolling() {
   stopPolling();
   pollTimer = setInterval(() => {
     if (document.hidden && !watching) return;
     if (!linked && !(dev instanceof Demo)) {
-      if (Date.now() - lastTry < 20000) return;
+      if (Date.now() - lastTry < BleLink.backoff(Math.max(0, fails - 1))) return;
       lastTry = Date.now(); $('linkMsg').textContent = 'Reconnecting…';
     }
     refresh();
@@ -1621,7 +1625,7 @@ async function connect(demo, showAll, auto) {
     log('Connect failed: ' + e.message);
     if (auto) {
       onLink(false, dev.device ? 'Battery not in range yet. Retrying…' : 'Tap anywhere to connect to your battery.');
-      if (dev.device) { lastTry = Date.now(); startPolling(); } else armTapToConnect();
+      if (dev.device) { fails = 1; lastTry = Date.now(); startPolling(); } else armTapToConnect();
       return;
     }
     toast(hint(e));
@@ -1695,15 +1699,21 @@ function showLast() {
   });
   document.querySelectorAll('[data-range]').forEach(x => x.setAttribute('aria-pressed', String(+x.dataset.range === rangeH)));
   window.addEventListener('resize', () => { if (st && lastFc) drawChart(lastFc); });
-  document.addEventListener('visibilitychange', async () => {
-    if (document.hidden) return;
-    if (watching && (!wakeLock || wakeLock.released)) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} }
-    if (dev) refresh();
+  // Coming back to the app: iOS often drops Bluetooth in the background without telling the page,
+  // so a stale reading means start a fresh connection now instead of waiting for a read to time out.
+  BleLink.onReturn(() => {
+    if (!dev) return;
+    if (dev instanceof Battery && (!linked || !st || st.cached || Date.now() - (st.at || 0) > BleLink.STALE_MS)) {
+      dev.resetLink(); gen++; refreshing = false; fails = 0; lastTry = Date.now();
+      $('linkMsg').textContent = 'Reconnecting…';
+    }
+    refresh();
   });
 
   // Listen to the Victron solar controllers saved on the Solar page (no prompts, nothing connects).
   if (window.Victron && Victron.hasBluetooth() && Victron.controllers().length) Victron.watch(() => renderSplit(), log);
 
+  log(BleLink.support().text);
   // Open on the dashboard and connect by itself to the battery picked before. The browser only
   // shows its device list the very first time (or if it has no way to remember the battery).
   showLast();

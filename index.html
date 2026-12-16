@@ -91,8 +91,9 @@ function render() {
     const w = Math.round(Math.abs((b.current || 0) * (b.voltage || 0)));
     let flow = b.current > 0.3 ? `charging ${w} W` : b.current < -0.3 ? `using ${w} W` : 'resting';
     // Time to full from the last reading (last 5% at half rate, like the battery page). Only while fresh.
-    if (b.current > 0.3 && b.designAh && Date.now() - b.at < 30 * 60e3) {
-      const need = Math.max(0, b.designAh - b.remainAh), tail = Math.min(need, b.designAh * 0.05);
+    const cap = b.fullAh > 0 && b.fullAh >= b.remainAh * 0.98 && b.fullAh < (b.designAh || b.fullAh) * 1.6 ? b.fullAh : b.designAh;
+    if (b.current > 0.3 && cap && Date.now() - b.at < 30 * 60e3) {
+      const need = Math.max(cap * (100 - b.soc) / 100, cap - b.remainAh, 0), tail = Math.min(need, cap * 0.05);
       const h = b.soc >= 99 ? 0 : (need - tail) / b.current + tail / (b.current / 2);
       flow += h === 0 ? ' · full' : ` · full about ${new Date(Date.now() + h * 3600e3).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     }

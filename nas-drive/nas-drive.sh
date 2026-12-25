@@ -47,6 +47,10 @@ is_running() { kill -0 "$(cat "$APP/pid" 2>/dev/null)" 2>/dev/null; }
 reachable() { nc -z -w 8 "$NAS_HOST" 445 >/dev/null 2>&1; }
 force_unmount() { umount -f "$MOUNT" 2>/dev/null || diskutil unmount force "$MOUNT"; }
 
+# Finder leaves a hidden .DS_Store in the empty folder if it is opened while the
+# drive is off, and rclone refuses to mount over a folder that isn't empty.
+clear_folder() { if ! is_mounted; then rm -f "$MOUNT/.DS_Store"; fi; }
+
 # Files saved to the drive but not yet on the NAS. Read from rclone's cache
 # records rather than from rclone, so it is right even when nothing is running.
 pending_uploads() {
@@ -174,6 +178,7 @@ cmd_install() {
   if is_loaded; then (cmd_stop); fi
   if [ "$STYLE" = disk ]; then MOUNT="/Volumes/$NAME"; else MOUNT="$HOME/$NAME"; fi
   if is_mounted; then die "Something else is already mounted at $MOUNT. Pick another name."; fi
+  clear_folder
   if [ -e "$MOUNT" ]; then
     if [ ! -d "$MOUNT" ] || [ -n "$(ls -A "$MOUNT")" ]; then
       die "$MOUNT already exists and isn't empty. Pick another name."
@@ -231,6 +236,7 @@ cmd_run() { # started by launchd
   umask 077
   if is_mounted; then force_unmount; fi # left by a crash
   reachable || die "$(date '+%F %T') $NAS_HOST is unreachable, will retry"
+  clear_folder
   echo $$ > "$APP/pid" # exec keeps this process id
 
   local args
@@ -246,7 +252,7 @@ cmd_run() { # started by launchd
     --vfs-read-ahead 128M
     --dir-cache-time 10m
     --contimeout 20s
-    --log-level NOTICE --log-file "$APP/nas-drive.log"
+    --log-level INFO --log-file "$APP/nas-drive.log"
     --log-file-max-size 5M --log-file-max-backups 1
     --config "$REMOTE_CONF" --password-command "$KEY_COMMAND" --ask-password=false
   )
@@ -275,7 +281,7 @@ cmd_start() {
     if is_mounted && is_running; then say "Connected at $MOUNT"; return; fi
     sleep 1
   done
-  say "Not connected yet. It keeps retrying in the background. Recent messages:"
+  say "Not connected yet. Recent messages:"
   tail -n 5 "$APP/launchd.log" "$APP/nas-drive.log" 2>/dev/null || true
   if [ "$STYLE" = disk ]; then
     say "If this is the first time, turn on macFUSE in System Settings > General >"

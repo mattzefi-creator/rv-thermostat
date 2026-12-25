@@ -6,8 +6,11 @@ connection.
 
 | Style | In Finder | Can save to the NAS | Needs |
 |---|---|---|---|
-| `disk` | Attached drive | No, view and copy only | macOS 26.4+, [macFUSE](https://macfuse.io) 5.5+ |
+| `disk` | Attached drive | Your choice | macOS 15.4+ (26.4+ for view only), [macFUSE](https://macfuse.io) 5.5+ |
 | `network` | Connected server | Yes | Nothing extra |
+
+macFUSE's attached mode is new and marked experimental. Before allowing `disk`
+style to save, turn on snapshots or another backup of the share.
 
 ## Set up
 
@@ -35,9 +38,11 @@ Run `install` again at any time to change the answers or switch styles.
 
 - The first time a file is opened, it loads at the speed of your connection.
 - Changes made on the NAS by something else appear within 10 minutes.
-- In `network` style, a saved file goes to the cache first and then uploads. It
-  isn't on the NAS until `status` shows 0 waiting. Deleting a file deletes it
-  from the NAS.
+- A saved file goes to the cache first and then uploads. It isn't on the NAS
+  until `status` shows 0 waiting, even if the drive has been ejected. Run `start`
+  to resume. Deleting a file deletes it from the NAS.
+- With saving allowed, macOS may add hidden folders such as `.Trashes` and
+  `.Spotlight-V100` to the share in `disk` style.
 - macOS may index an attached disk, which reads files over your connection. To
   prevent that, add the drive under System Settings > Spotlight > Search Privacy.
 - Backup apps may treat an attached disk as part of the Mac. Exclude it there.

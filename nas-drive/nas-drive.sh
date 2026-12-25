@@ -75,8 +75,10 @@ get_rclone() {
 
 check_disk_support() {
   local v
+  local need=15.4
+  if [ "$WRITABLE" = no ]; then need=26.4; fi # view-only disks need a newer macOS
   v=$(sw_vers -productVersion)
-  at_least "$v" 26.4 || die "Disk style needs macOS 26.4 or later (this is $v). Update macOS, or choose network."
+  at_least "$v" "$need" || die "This needs macOS $need or later (this is $v). Update macOS, or choose network."
   v=$(defaults read /Library/Filesystems/macfuse.fs/Contents/Info CFBundleShortVersionString 2>/dev/null) || v=0
   at_least "$v" 5.5 || die "Disk style needs macFUSE 5.5 or later. Get it from https://macfuse.io, then run this again."
 }
@@ -130,11 +132,15 @@ cmd_install() {
   if [ -f "$SETTINGS" ]; then load_settings; old_share=$NAS_SHARE; fi
 
   say "Drive style:"
-  say "  disk     looks like an attached drive. View and copy only, so it can't alter the NAS."
-  say "  network  looks like a connected server. Can save to the NAS."
+  say "  disk     looks like an attached drive. Needs macFUSE, whose attached mode is new."
+  say "  network  looks like a connected server. Uses only what's built into macOS."
   ask STYLE "Style" "${STYLE:-disk}"
   case "$STYLE" in
-    disk) WRITABLE=no; check_disk_support ;;
+    disk)
+      ask WRITABLE "Allow saving, changing and deleting files on the NAS (yes or no)" "${WRITABLE:-yes}"
+      case "$WRITABLE" in yes|no) ;; *) die "Type yes or no." ;; esac
+      check_disk_support
+      ;;
     network) WRITABLE=yes ;;
     *) die "Type disk or network." ;;
   esac
